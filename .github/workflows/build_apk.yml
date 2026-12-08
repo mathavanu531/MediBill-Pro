@@ -41,9 +41,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .buildozer
-          key: buildozer-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: buildozer-v2-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: |
-            buildozer-${{ runner.os }}-
+            buildozer-v2-${{ runner.os }}-
 
       - name: Pre-install stable Android SDK (build-tools 34.0.0 & API 33)
         run: |
@@ -60,6 +60,10 @@ jobs:
               "platform-tools" "platforms;android-33" "build-tools;34.0.0"
           fi
           sed -i 's/android.skip_update = False/android.skip_update = True/' buildozer.spec
+
+      - name: Clean stale p4a venv if present
+        run: |
+          rm -rf .buildozer/android/platform/build-*/build/venv
 
       - name: Build Debug APK
         run: |
