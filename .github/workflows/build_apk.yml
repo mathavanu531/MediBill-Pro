@@ -41,11 +41,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .buildozer
-          key: buildozer-v3-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
+          key: buildozer-v4-${{ runner.os }}-${{ hashFiles('buildozer.spec') }}
           restore-keys: |
-            buildozer-v3-${{ runner.os }}-
+            buildozer-v4-${{ runner.os }}-
 
-      - name: Pre-install stable Android SDK (build-tools 34.0.0 & API 33)
+      - name: Pre-install stable Android SDK & pin p4a release-2024.01.21
         run: |
           SDK_DIR="$HOME/.buildozer/android/platform/android-sdk"
           mkdir -p "$SDK_DIR/cmdline-tools"
@@ -60,16 +60,7 @@ jobs:
               "platform-tools" "platforms;android-33" "build-tools;34.0.0"
           fi
           sed -i 's/android.skip_update = False/android.skip_update = True/' buildozer.spec
-
-      - name: Prepare stable python-for-android (Python 3.11 & safe pip)
-        run: |
-          P4A_DIR=".buildozer/android/platform/python-for-android"
-          if [ ! -d "$P4A_DIR/.git" ]; then
-            mkdir -p .buildozer/android/platform
-            git clone --depth 1 --branch release-2024.01.21 https://github.com/kivy/python-for-android.git "$P4A_DIR"
-          fi
-          sed -i 's/pip install -U pip/python -m pip install --force-reinstall --no-cache-dir pip==24.2/g' "$P4A_DIR/pythonforandroid/build.py"
-          rm -rf .buildozer/android/platform/build-*/build/venv
+          grep -q "p4a.branch" buildozer.spec || sed -i '/^\[app\]/a p4a.branch = release-2024.01.21' buildozer.spec
 
       - name: Build Debug APK
         run: |
