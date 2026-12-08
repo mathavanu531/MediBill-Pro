@@ -25,7 +25,7 @@ source.exclude_dirs = tests,bin,.buildozer,.git,__pycache__,.pytest_cache
 version = 1.0.0
 
 # (list) Application requirements
-requirements = python3,kivy==2.3.2,kivymd==2.0.0,materialyoucolor,asynckivy,asyncgui,materialshapes,pillow,reportlab,sqlite3,pyjnius
+requirements = python3,kivy==2.3.2,kivymd==2.0.0,materialyoucolor,asynckivy,asyncgui,materialshapes,pillow,fpdf2,fonttools,defusedxml,sqlite3,pyjnius
 
 # (str) Presplash of the application
 presplash.filename = %(source.dir)s/assets/presplash.png
