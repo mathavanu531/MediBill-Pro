@@ -1,37 +1,36 @@
-"""PDF Invoice (A4 & Thermal 80mm) and PDF/CSV Report export service."""
+"""PDF Invoice (A4 & Thermal 80mm) and PDF/CSV Report export service using pure-Python fpdf2."""
 
 import csv
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
-from reportlab.lib.units import mm
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from fpdf import FPDF
 
 from medibill.config import format_inr, get_invoices_dir, get_reports_dir
 
 
-def _register_unicode_font() -> str:
-    """Register a Unicode TTF font supporting ₹ if available; else fall back to Helvetica."""
+def _find_unicode_font() -> Optional[str]:
     candidates = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
         "/system/fonts/Roboto-Regular.ttf",
     ]
     for path in candidates:
-        p = Path(path)
-        if p.exists():
-            try:
-                if "DejaVuSans" not in pdfmetrics.getRegisteredFontNames():
-                    pdfmetrics.registerFont(TTFont("DejaVuSans", str(p)))
-                return "DejaVuSans"
-            except Exception:
-                pass
+        if Path(path).exists():
+            return path
+    return None
+
+
+def _setup_font(pdf: FPDF) -> str:
+    font_path = _find_unicode_font()
+    if font_path:
+        try:
+            pdf.add_font("UniFont", "", font_path)
+            pdf.add_font("UniFont", "B", font_path)
+            return "UniFont"
+        except Exception:
+            pass
     return "Helvetica"
 
 
@@ -50,7 +49,6 @@ class PdfService:
     ) -> Path:
         sale = sale_data["sale"]
         items = sale_data["items"]
-        font_name = _register_unicode_font()
 
         inv_format = settings.get("invoice_format", "A4")
         is_thermal = inv_format.lower().startswith("thermal")
@@ -61,219 +59,168 @@ class PdfService:
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
         if is_thermal:
-            page_size = (80 * mm, max(160 * mm, (95 + len(items) * 14) * mm))
-            margins = dict(leftMargin=4 * mm, rightMargin=4 * mm, topMargin=5 * mm, bottomMargin=5 * mm)
+            page_h = max(160, 105 + len(items) * 14)
+            pdf = FPDF(orientation="P", unit="mm", format=(80, page_h))
+            pdf.set_margins(4, 5, 4)
         else:
-            page_size = A4
-            margins = dict(leftMargin=14 * mm, rightMargin=14 * mm, topMargin=14 * mm, bottomMargin=14 * mm)
+            pdf = FPDF(orientation="P", unit="mm", format="A4")
+            pdf.set_margins(14, 14, 14)
 
-        doc = SimpleDocTemplate(str(output_path), pagesize=page_size, **margins)
-        styles = getSampleStyleSheet()
-        base_style = ParagraphStyle(
-            "MediBase",
-            parent=styles["Normal"],
-            fontName=font_name,
-            fontSize=7.5 if is_thermal else 9.5,
-            leading=10 if is_thermal else 13,
-        )
-        title_style = ParagraphStyle(
-            "MediTitle",
-            parent=base_style,
-            fontName=font_name,
-            fontSize=11 if is_thermal else 16,
-            leading=14 if is_thermal else 20,
-            textColor=colors.HexColor("#00695C"),
-        )
-        small_style = ParagraphStyle(
-            "MediSmall",
-            parent=base_style,
-            fontName=font_name,
-            fontSize=6.8 if is_thermal else 8.5,
-            leading=9 if is_thermal else 11,
-            textColor=colors.HexColor("#444444"),
-        )
-
-        elements: List[Any] = []
+        pdf.set_auto_page_break(auto=True, margin=10)
+        pdf.add_page()
+        font_name = _setup_font(pdf)
 
         # Pharmacy Header
         logo_path = settings.get("logo_path", "")
         if not is_thermal and logo_path and Path(logo_path).exists():
             try:
-                img = Image(logo_path, width=16 * mm, height=16 * mm)
-                hdr_tbl = Table(
-                    [
-                        [
-                            img,
-                            Paragraph(
-                                f"<b>{settings.get('pharmacy_name', 'MediBill Pro Pharmacy')}</b><br/>"
-                                f"{settings.get('pharmacy_address', '')}<br/>"
-                                f"Phone: {settings.get('pharmacy_phone', '')} | GSTIN: {settings.get('pharmacy_gstin', '')}",
-                                base_style,
-                            ),
-                        ]
-                    ],
-                    colWidths=[20 * mm, 160 * mm],
-                )
-                hdr_tbl.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE")]))
-                elements.append(hdr_tbl)
+                pdf.image(logo_path, x=14, y=14, w=16, h=16)
+                pdf.set_xy(34, 14)
             except Exception:
-                elements.append(Paragraph(f"<b>{settings.get('pharmacy_name', 'MediBill Pro Pharmacy')}</b>", title_style))
-        else:
-            elements.append(Paragraph(f"<b>{settings.get('pharmacy_name', 'MediBill Pro Pharmacy')}</b>", title_style))
-            elements.append(
-                Paragraph(
-                    f"{settings.get('pharmacy_address', '')}<br/>"
-                    f"Ph: {settings.get('pharmacy_phone', '')} | GSTIN: {settings.get('pharmacy_gstin', '')}",
-                    small_style,
-                )
-            )
+                pass
 
-        elements.append(Spacer(1, 4 * mm))
-        elements.append(Paragraph("<b>TAX INVOICE</b>", title_style))
-        elements.append(Spacer(1, 2 * mm))
+        pdf.set_font(font_name, "B", 11 if is_thermal else 16)
+        pdf.set_text_color(0, 105, 92)
+        pdf.cell(0, 7, settings.get("pharmacy_name", "MediBill Pro Pharmacy"), ln=True)
 
-        meta_text = (
-            f"<b>Invoice No:</b> {sale['invoice_number']} &nbsp;&nbsp; "
-            f"<b>Date:</b> {sale['sale_date']}<br/>"
-            f"<b>Customer:</b> {sale['customer_name']} "
-            f"{'(' + sale['customer_phone'] + ')' if sale.get('customer_phone') else ''}<br/>"
-            f"<b>Payment:</b> {sale['payment_method']} &nbsp;&nbsp; "
-            f"<b>Status:</b> {sale['status']}"
+        pdf.set_font(font_name, "", 7 if is_thermal else 9.5)
+        pdf.set_text_color(50, 50, 50)
+        if not is_thermal and logo_path and Path(logo_path).exists():
+            pdf.set_x(34)
+        pdf.multi_cell(
+            0,
+            4.5,
+            f"{settings.get('pharmacy_address', '')}\n"
+            f"Ph: {settings.get('pharmacy_phone', '')} | GSTIN: {settings.get('pharmacy_gstin', '')}",
         )
-        elements.append(Paragraph(meta_text, base_style))
-        elements.append(Spacer(1, 4 * mm))
+        pdf.ln(3)
+
+        pdf.set_font(font_name, "B", 10 if is_thermal else 13)
+        pdf.set_text_color(0, 105, 92)
+        pdf.cell(0, 6, "TAX INVOICE", ln=True)
+
+        pdf.set_font(font_name, "", 7 if is_thermal else 9.5)
+        pdf.set_text_color(20, 20, 20)
+        cust_phone = f" ({sale['customer_phone']})" if sale.get("customer_phone") else ""
+        pdf.multi_cell(
+            0,
+            4.5,
+            f"Invoice No: {sale['invoice_number']}   Date: {sale['sale_date']}\n"
+            f"Customer: {sale['customer_name']}{cust_phone}\n"
+            f"Payment: {sale['payment_method']}   Status: {sale['status']}",
+        )
+        pdf.ln(3)
+
+        # Items Table
+        pdf.set_fill_color(0, 105, 92)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font(font_name, "B", 6.8 if is_thermal else 8.5)
 
         if is_thermal:
-            rows = [["Item", "Qty", "Amt"]]
+            widths = [42, 10, 20]
+            headers = ["Item", "Qty", "Amount"]
+            for w, h in zip(widths, headers):
+                pdf.cell(w, 6, h, border=1, fill=True, align="L" if h == "Item" else "R")
+            pdf.ln()
+            pdf.set_text_color(20, 20, 20)
+            pdf.set_font(font_name, "", 6.8)
             for it in items:
-                rows.append(
-                    [
-                        f"{it['medicine_name'][:18]}\nB:{it['batch_number']} E:{it['expiry_date']}",
-                        str(it["quantity"]),
-                        _fmt_money(it["line_total_paise"], font_name),
-                    ]
-                )
-            col_widths = [40 * mm, 10 * mm, 22 * mm]
+                label = f"{it['medicine_name'][:18]} ({it['batch_number']})"
+                pdf.cell(widths[0], 5.5, label, border=1)
+                pdf.cell(widths[1], 5.5, str(it["quantity"]), border=1, align="R")
+                pdf.cell(widths[2], 5.5, _fmt_money(it["line_total_paise"], font_name), border=1, align="R")
+                pdf.ln()
         else:
-            rows = [["#", "Medicine", "Batch / Exp", "Qty", "Rate", "Disc", "GST", "Total"]]
+            widths = [8, 48, 28, 12, 22, 18, 20, 26]
+            headers = ["#", "Medicine", "Batch/Exp", "Qty", "Rate", "Disc", "GST", "Total"]
+            for idx, (w, h) in enumerate(zip(widths, headers)):
+                pdf.cell(w, 7, h, border=1, fill=True, align="L" if idx < 3 else "R")
+            pdf.ln()
+            pdf.set_text_color(20, 20, 20)
+            pdf.set_font(font_name, "", 8.2)
             for idx, it in enumerate(items, start=1):
-                rows.append(
-                    [
-                        str(idx),
-                        it["medicine_name"],
-                        f"{it['batch_number']}\n{it['expiry_date']}",
-                        str(it["quantity"]),
-                        _fmt_money(it["unit_price_paise"], font_name),
-                        _fmt_money(it["discount_paise"], font_name),
-                        f"{it['gst_percent']:.0f}%\n{_fmt_money(it['gst_paise'], font_name)}",
-                        _fmt_money(it["line_total_paise"], font_name),
-                    ]
-                )
-            col_widths = [8 * mm, 46 * mm, 26 * mm, 12 * mm, 22 * mm, 20 * mm, 22 * mm, 26 * mm]
+                pdf.cell(widths[0], 6.5, str(idx), border=1)
+                pdf.cell(widths[1], 6.5, it["medicine_name"][:26], border=1)
+                pdf.cell(widths[2], 6.5, f"{it['batch_number']} / {it['expiry_date']}", border=1)
+                pdf.cell(widths[3], 6.5, str(it["quantity"]), border=1, align="R")
+                pdf.cell(widths[4], 6.5, _fmt_money(it["unit_price_paise"], font_name), border=1, align="R")
+                pdf.cell(widths[5], 6.5, _fmt_money(it["discount_paise"], font_name), border=1, align="R")
+                pdf.cell(widths[6], 6.5, f"{it['gst_percent']:.0f}%", border=1, align="R")
+                pdf.cell(widths[7], 6.5, _fmt_money(it["line_total_paise"], font_name), border=1, align="R")
+                pdf.ln()
 
-        tbl = Table(rows, colWidths=col_widths, repeatRows=1)
-        tbl.setStyle(
-            TableStyle(
-                [
-                    ("FONTNAME", (0, 0), (-1, -1), font_name),
-                    ("FONTSIZE", (0, 0), (-1, -1), 6.8 if is_thermal else 8.5),
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#00695C")),
-                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CCCCCC")),
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("ALIGN", (3, 1), (-1, -1), "RIGHT"),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                    ("TOPPADDING", (0, 0), (-1, -1), 4),
-                ]
-            )
-        )
-        elements.append(tbl)
-        elements.append(Spacer(1, 4 * mm))
-
+        pdf.ln(3)
         cgst = sale["gst_paise"] // 2
         sgst = sale["gst_paise"] - cgst
-        totals_rows = [
-            ["Subtotal:", _fmt_money(sale["subtotal_paise"], font_name)],
-            ["Discount:", "-" + _fmt_money(sale["discount_paise"], font_name)],
-            ["CGST + SGST:", f"{_fmt_money(cgst, font_name)} + {_fmt_money(sgst, font_name)}"],
-            ["Grand Total:", _fmt_money(sale["total_paise"], font_name)],
-            ["Paid:", _fmt_money(sale["paid_paise"], font_name)],
+
+        summary_rows = [
+            ("Subtotal:", _fmt_money(sale["subtotal_paise"], font_name)),
+            ("Discount:", "-" + _fmt_money(sale["discount_paise"], font_name)),
+            ("CGST + SGST:", f"{_fmt_money(cgst, font_name)} + {_fmt_money(sgst, font_name)}"),
+            ("Grand Total:", _fmt_money(sale["total_paise"], font_name)),
+            ("Paid:", _fmt_money(sale["paid_paise"], font_name)),
         ]
         if sale["balance_paise"] > 0:
-            totals_rows.append(["Balance Due:", _fmt_money(sale["balance_paise"], font_name)])
+            summary_rows.append(("Balance Due:", _fmt_money(sale["balance_paise"], font_name)))
 
-        t_widths = [36 * mm, 36 * mm] if is_thermal else [130 * mm, 52 * mm]
-        tot_tbl = Table(totals_rows, colWidths=t_widths)
-        tot_tbl.setStyle(
-            TableStyle(
-                [
-                    ("FONTNAME", (0, 0), (-1, -1), font_name),
-                    ("FONTSIZE", (0, 0), (-1, -1), 7.5 if is_thermal else 9.5),
-                    ("ALIGN", (0, 0), (-1, -1), "RIGHT"),
-                    ("LINEABOVE", (0, 3), (-1, 3), 0.8, colors.HexColor("#00695C")),
-                    ("BACKGROUND", (0, 3), (-1, 3), colors.HexColor("#E0F2F1")),
-                ]
-            )
-        )
-        elements.append(tot_tbl)
-        elements.append(Spacer(1, 6 * mm))
-        elements.append(
-            Paragraph("Thank you for visiting! Wishing you good health.", small_style)
-        )
+        label_w = 36 if is_thermal else 132
+        val_w = 36 if is_thermal else 50
+        for lbl, val in summary_rows:
+            is_bold = lbl == "Grand Total:"
+            pdf.set_font(font_name, "B" if is_bold else "", 7.5 if is_thermal else 9.5)
+            pdf.cell(label_w, 6, lbl, align="R")
+            pdf.cell(val_w, 6, val, align="R", ln=True)
 
-        doc.build(elements)
+        pdf.ln(4)
+        pdf.set_font(font_name, "", 6.8 if is_thermal else 8.5)
+        pdf.set_text_color(90, 90, 90)
+        pdf.cell(0, 5, "Thank you for visiting! Wishing you good health.", ln=True, align="C")
+
+        pdf.output(str(output_path))
         return output_path
 
     @staticmethod
     def export_report_pdf(report: Dict[str, Any], filename: str = "") -> Path:
-        font_name = _register_unicode_font()
         if not filename:
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             filename = f"report_{stamp}.pdf"
         out = get_reports_dir() / filename
         out.parent.mkdir(parents=True, exist_ok=True)
 
-        doc = SimpleDocTemplate(
-            str(out),
-            pagesize=A4,
-            leftMargin=12 * mm,
-            rightMargin=12 * mm,
-            topMargin=14 * mm,
-            bottomMargin=14 * mm,
-        )
-        styles = getSampleStyleSheet()
-        title_style = ParagraphStyle(
-            "RepTitle", parent=styles["Normal"], fontName=font_name, fontSize=14, textColor=colors.HexColor("#00695C")
-        )
-        sub_style = ParagraphStyle(
-            "RepSub", parent=styles["Normal"], fontName=font_name, fontSize=9.5, spaceAfter=6
-        )
+        pdf = FPDF(orientation="P", unit="mm", format="A4")
+        pdf.set_margins(12, 14, 12)
+        pdf.set_auto_page_break(auto=True, margin=12)
+        pdf.add_page()
+        font_name = _setup_font(pdf)
 
-        elements = [
-            Paragraph(f"<b>{report['title']}</b>", title_style),
-            Spacer(1, 2 * mm),
-            Paragraph(f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')} | {report.get('summary', '')}", sub_style),
-            Spacer(1, 3 * mm),
-        ]
+        pdf.set_font(font_name, "B", 14)
+        pdf.set_text_color(0, 105, 92)
+        pdf.cell(0, 8, report["title"], ln=True)
 
-        data = [report["headers"]] + (report["rows"] or [["No records found"] + [""] * (len(report["headers"]) - 1)])
-        col_w = (186 * mm) / max(1, len(report["headers"]))
-        tbl = Table(data, colWidths=[col_w] * len(report["headers"]), repeatRows=1)
-        tbl.setStyle(
-            TableStyle(
-                [
-                    ("FONTNAME", (0, 0), (-1, -1), font_name),
-                    ("FONTSIZE", (0, 0), (-1, -1), 8),
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#00695C")),
-                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CCCCCC")),
-                    ("TOPPADDING", (0, 0), (-1, -1), 4),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-                ]
-            )
-        )
-        elements.append(tbl)
-        doc.build(elements)
+        pdf.set_font(font_name, "", 9)
+        pdf.set_text_color(60, 60, 60)
+        pdf.cell(0, 6, f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M')} | {report.get('summary', '')}", ln=True)
+        pdf.ln(3)
+
+        headers = report["headers"]
+        rows = report["rows"] or [["No records found"] + [""] * (len(headers) - 1)]
+        col_w = 186.0 / max(1, len(headers))
+
+        pdf.set_fill_color(0, 105, 92)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font(font_name, "B", 8)
+        for h in headers:
+            pdf.cell(col_w, 6.5, str(h)[:22], border=1, fill=True)
+        pdf.ln()
+
+        pdf.set_text_color(20, 20, 20)
+        pdf.set_font(font_name, "", 8)
+        for row in rows:
+            for val in row:
+                pdf.cell(col_w, 6, str(val)[:24], border=1)
+            pdf.ln()
+
+        pdf.output(str(out))
         return out
 
     @staticmethod
